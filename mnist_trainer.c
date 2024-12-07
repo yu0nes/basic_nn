@@ -1,16 +1,7 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <time.h>
 #define nn_core
-#include "nn.h"
 
-void getT(double *ss){
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  *ss = ts.tv_sec + ts.tv_nsec/1000000000.0;
-}
+
+#include "nn.h"
 
 void read_mnist_images(const char *filename, uint8_t **images, int *num_images, int *rows, int *cols) {
     FILE *file = fopen(filename, "rb");
@@ -117,29 +108,35 @@ int main() {
     flabels[i*10+labels[i]] = 1.0f;
   }
 
-
-
   FILE *file = fopen("mnistnn" ,"wb+"); 
   double t0, t1;
 
   Mat in = {.cols = cols*rows, .rows = num_images, .stride = rows*cols, .s = fimages};
   Mat out = {.cols = 10, .rows = num_labels, .stride = 10, .s = flabels};
-
+  Mat combined = combineCols(in, out); 
   srand(time(0));
-  float rate = 0.8f; 
-  size_t arch[] = {rows*cols, 32, 32, 10};
+
+  size_t arch[] = {rows*cols, 64, 64, 10};
   int l = sizeof(arch)/sizeof(arch[0]);
   nNet nn = nnAlloc(arch, l);
   nNet ng = nnAlloc(arch, l);
-  nnRand(nn);
+  nNet v = nnAlloc(arch, l);
+  nNet m = nnAlloc(arch, l);
+  nnRand(nn, arch);
+  nnNull(v);
+  nnNull(m);
 
+  double cost;
   getT(&t0);
-  int niter = 10*1000; 
+  int niter = 2000; 
+  double rate = 0.01f, b1 =0.7f, b2=0.8f, eps = 1e-8;
   for (int i=0;i<niter;i++) {
-    nnStocBackprop(nn, ng, in, out, i);
-    nnLearn(nn, ng, rate); 
+    nnStocBackprop(nn, ng, in, out, combined, i, &cost);
+    //nnLearn(nn, ng, rate); 
+    
+    nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps);
     if (i%10 == 0) {
-      printf("Epoch %d, Cost: %f\n", i, nnCost(nn, in, out));
+      printf("Epoch %d, Cost: %f\n", i, cost);
     }
   }
   getT(&t1);
@@ -164,5 +161,6 @@ int main() {
     printf("prediction : %d\n", p); 
   }
   fclose(file);
+  
   return 0;
 }
