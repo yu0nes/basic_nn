@@ -10,13 +10,14 @@
 #define mat_at(m, i, j) (m).s[(j)+(i)*((m).stride)]
 #define nnInput(nn) (nn).acts[0] 
 #define nnOutput(nn) (nn).acts[(nn).l] 
+#define nnBatch 300 
 
 typedef struct{
-  int rows, cols, stride;
+  size_t rows, cols, stride;
   double *s;
 }Mat;
-Mat matAlloc(int rows, int cols);
-Mat matRow(Mat m, int i);
+Mat matAlloc(size_t rows, size_t cols);
+Mat matRow(Mat m, size_t i);
 void printMat(Mat m);
 void matSum(Mat dest, Mat a);
 void matProd(Mat dest, Mat a, Mat b);
@@ -24,22 +25,26 @@ void matFill(Mat m, double x);
 void matRand(Mat a);
 void matSig(Mat m);
 void matCopy(Mat b, Mat a);
+Mat matSlice(Mat m, size_t n, size_t i);
+void shuffleRows(Mat m);
+Mat combineCols(Mat a, Mat b);
 
 typedef struct {
-  int l;
+  size_t l;
   Mat *weights;
   Mat *biases;
   Mat *acts;
 }nNet;
-nNet nnAlloc(int *layers, int l);
+nNet nnAlloc(size_t *layers, size_t l);
 void nnPrint(nNet n);
 void nnRand(nNet n);
 void nnForward(nNet n);
 void nnBackprop(nNet nn, nNet ng, Mat in, Mat out);
+void nnStocBackprop(nNet nn, nNet ng, Mat in, Mat out, size_t current);
 void nnLearn(nNet nn, nNet ng, double r);
 void nnNull(nNet nn);
 double nnCost(nNet n, Mat in, Mat out);
-void nnSave(nNet nn, int *arch, int l, FILE *out);
+void nnSave(nNet nn, size_t *arch, size_t l, FILE *out);
 nNet nnLoad(FILE *in);
 
 double sig(double a);
@@ -55,27 +60,27 @@ double sig(double a){
 }
 
 void matSig(Mat m){
-  for (int i = 0; i < m.rows; i++) {
-    for (int j = 0; j < m.cols; j++) {
+  for (size_t i = 0; i < m.rows; i++) {
+    for (size_t j = 0; j < m.cols; j++) {
       mat_at(m, i, j) = sig(mat_at(m, i, j));
     }
   }
 }
 void printMat(Mat m){
-  for (int i=0;i<m.rows;i++) {
-    for (int j=0;j<m.cols;j++) {
+  for (size_t i=0;i<m.rows;i++) {
+    for (size_t j=0;j<m.cols;j++) {
       printf("%f, ", mat_at(m, i, j));
     }
   printf("\n");
   }
 }
 void matRand(Mat a){
-  for (int i=0;i<(a.cols*a.rows);i++) {
+  for (size_t i=0;i<(a.cols*a.rows);i++) {
     a.s[i] = ((double)rand()/RAND_MAX)*2 -1;
   }
 }
 
-Mat matAlloc(int rows, int cols){
+Mat matAlloc(size_t rows, size_t cols){
   assert(rows > 0);
   assert(cols > 0);
   Mat m;
@@ -90,8 +95,8 @@ Mat matAlloc(int rows, int cols){
 void matSum(Mat dest, Mat a){
   assert(a.rows == dest.rows);
   assert(a.cols == dest.cols);
-  for (int i=0;i<a.rows;i++) {
-    for (int j=0;j<a.cols;j++) {
+  for (size_t i=0;i<a.rows;i++) {
+    for (size_t j=0;j<a.cols;j++) {
       mat_at(dest, i,j) += mat_at(a, i,j); 
     }
   }
@@ -100,9 +105,9 @@ void matProd(Mat dest, Mat a, Mat b){
   assert(a.cols == b.rows);
   assert(dest.rows == a.rows);
   assert(dest.cols == b.cols);
-  for (int i=0;i<dest.rows;i++) {
-    for (int j=0;j<dest.cols;j++) {
-      for (int k = 0; k < a.cols; k++) {
+  for (size_t i=0;i<dest.rows;i++) {
+    for (size_t j=0;j<dest.cols;j++) {
+      for (size_t k = 0; k < a.cols; k++) {
         mat_at(dest, i, j) += mat_at(a, i, k)*mat_at(b, k, j);
       }
     }
@@ -118,11 +123,11 @@ void vecMatProd_t(Mat dest, Mat a, Mat b) {
     assert(dest.cols == b.cols);
 
     #pragma omp parallel for
-    for (int j = 0; j < b.cols; j++) {
+    for (size_t j = 0; j < b.cols; j++) {
         __attribute__((aligned(64))) float sum = 0.0f;
         
         #pragma omp simd reduction(+:sum)
-        for (int i = 0; i < a.cols; i++) {
+        for (size_t i = 0; i < a.cols; i++) {
             sum += mat_at(a, 0, i) * mat_at(b, i, j);
         }
         mat_at(dest, 0, j) = sum;
@@ -132,11 +137,11 @@ void matProd_t(Mat dest, Mat a, Mat b){
   assert(a.cols == b.rows);
   assert(dest.rows == a.rows);
   assert(dest.cols == b.cols);
-  #pragma omp parallel for collapse(2)
-  for (int i=0;i<dest.rows;i++) {
-    for (int j=0;j<dest.cols;j++) {
+  #pragma omp parallel for //collapse(2)
+  for (size_t i=0;i<dest.rows;i++) {
+    for (size_t j=0;j<dest.cols;j++) {
       double tmp = 0;
-      for (int k = 0; k < a.cols; k++) {
+      for (size_t k = 0; k < a.cols; k++) {
         tmp += mat_at(a, i, k)*mat_at(b, k, j);
       }
       mat_at(dest, i, j) = tmp;
@@ -146,8 +151,8 @@ void matProd_t(Mat dest, Mat a, Mat b){
 
 void matFill(Mat m, double x){
   memset(m.s, x, m.rows * m.cols * sizeof(double));
-  /*for (int i=0;i<m.rows;i++) {
-    for (int j=0;j<m.cols;j++) {
+  /*for (size_t i=0;i<m.rows;i++) {
+    for (size_t j=0;j<m.cols;j++) {
       mat_at(m, i, j) = x;
     }
   }*/
@@ -157,22 +162,53 @@ void matCopy(Mat b, Mat a){
   assert(a.cols == b.cols);
   assert(a.rows == b.rows);
   memmove(b.s, a.s, (b.rows*b.cols)*sizeof(double));
-  /*for (int i = 0; i < a.rows; i++) {
-    for (int j = 0; j < a.cols; j++) {
+  /*for (size_t i = 0; i < a.rows; i++) {
+    for (size_t j = 0; j < a.cols; j++) {
       mat_at(b, i, j) = mat_at(a, i, j); 
     }
   }*/
 }
 
-Mat matRow(Mat m, int i){
+Mat matRow(Mat m, size_t i){
   return (Mat){.rows = 1, 
                .cols = m.cols,
                .stride = m.stride,
                .s = &mat_at(m, i, 0)};
 }
 
+Mat matSlice(Mat m, size_t n, size_t i){
+  assert(n<m.rows);
+  return (Mat){.rows = n, 
+               .cols = m.cols,
+               .stride = m.stride,
+               .s = m.s+(i*m.stride)};
+}
 
-nNet nnAlloc(int *layers, int l){
+void shuffleRows(Mat m){
+  assert(m.rows > 0);
+  for (size_t i = m.rows - 1; i > 0; i--) {
+    size_t j = rand() % (i + 1); 
+    double *temp = malloc(sizeof(double)*m.stride);
+    memmove(temp, m.s+(i*m.stride), (m.stride)*sizeof(double));
+    
+    memmove(m.s+(i*m.stride), m.s+(j*m.stride), (m.stride)*sizeof(double));
+    memmove(m.s+(j*m.stride), temp, (m.stride)*sizeof(double));
+    free(temp);
+  }
+}
+
+Mat combineCols(Mat a, Mat b){
+  assert(a.rows == b.rows);
+  size_t ncols = a.cols + b.cols;
+  Mat c = matAlloc(a.rows, ncols);
+  for (size_t i = 0; i < a.rows; i++) {
+    memmove(c.s+(i*ncols), a.s+(i*a.stride), sizeof(double)*a.cols);
+    memmove(c.s+(i*ncols+a.cols), b.s+(i*b.stride), sizeof(double)*b.cols);
+  }
+  return c;
+}
+
+nNet nnAlloc(size_t *layers, size_t l){
   nNet r_nn;
   r_nn.l = l - 1;
   r_nn.weights = malloc(sizeof(*r_nn.weights)*(r_nn.l));
@@ -180,7 +216,7 @@ nNet nnAlloc(int *layers, int l){
   r_nn.acts = malloc(sizeof(*r_nn.acts)*(r_nn.l+1));
   
   r_nn.acts[0] = matAlloc(1, layers[0]);
-  for (int i = 1; i < l; i++) {
+  for (size_t i = 1; i < l; i++) {
     r_nn.weights[i-1] = matAlloc(r_nn.acts[i-1].cols, layers[i]);
     r_nn.biases[i-1] = matAlloc(1, layers[i]);
     r_nn.acts[i] = matAlloc(1, layers[i]);
@@ -189,24 +225,24 @@ nNet nnAlloc(int *layers, int l){
 }
 
 void nnRand(nNet n){
-  for (int i = 0; i < n.l; i++) {
+  for (size_t i = 0; i < n.l; i++) {
     matRand(n.weights[i]);
     matRand(n.biases[i]);
   }
 }
 
 void nnPrint(nNet n){
-  for (int i = 0; i < n.l; i++) {
-    printf("weights %d \n", i);
+  for (size_t i = 0; i < n.l; i++) {
+    printf("weights %zu \n", i);
     printMat(n.weights[i]);
     
-    printf("biases %d \n", i);
+    printf("biases %zu \n", i);
     printMat(n.biases[i]);
   }
 }
 
 void nnNull(nNet nn){
-  for (int i = 0; i < nn.l; i++) {
+  for (size_t i = 0; i < nn.l; i++) {
     matFill(nn.weights[i], 0);
     matFill(nn.biases[i], 0);
     matFill(nn.acts[i], 0);
@@ -215,7 +251,7 @@ void nnNull(nNet nn){
 }
 
 void nnForward(nNet n){
-  for (int i = 0; i < n.l; i++) {
+  for (size_t i = 0; i < n.l; i++) {
     matProd(n.acts[i+1], n.acts[i], n.weights[i]);
     matSum(n.acts[i+1], n.biases[i]);
     matSig(n.acts[i+1]);
@@ -226,13 +262,13 @@ double nnCost(nNet n, Mat in, Mat out){
   assert(in.rows == out.rows);
   assert(out.cols == nnOutput(n).cols);
   double c = 0;
-  int l = in.rows;
-  for (int i = 0; i < l; i++) {
+  size_t l = in.rows;
+  for (size_t i = 0; i < l; i++) {
     Mat x = matRow(in, i);
     Mat y = matRow(out, i);
     matCopy(nnInput(n), x);
     nnForward(n);
-    for (int j = 0; j < out.cols; j++) {
+    for (size_t j = 0; j < out.cols; j++) {
       double d = mat_at(nnOutput(n), 0, j) - mat_at(y, 0, j);
       c += d*d;
     }
@@ -243,23 +279,24 @@ double nnCost(nNet n, Mat in, Mat out){
 void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
   assert(in.rows == out.rows);
   assert(nnOutput(nn).cols == out.cols);
-  int n = in.rows;
+  size_t n = in.rows;
   nnNull(ng);
-  for (int i = 0; i < n; i++) {
+  for (size_t i = 0; i < n; i++) {
     matCopy(nnInput(nn), matRow(in, i));
     nnForward(nn);
-    for (int j = 0; j < nn.l; j++) {
+    for (size_t j = 0; j < nn.l; j++) {
       matFill(ng.acts[j], 0);
     }
-    for (int j = 0; j < out.cols; j++) {
+    for (size_t j = 0; j < out.cols; j++) {
       mat_at(nnOutput(ng), 0, j) = mat_at(nnOutput(nn), 0, j) - mat_at(out, i, j);
     }
-    for (int l = nn.l; l >0; l--) {
-      for (int j = 0; j < nn.acts[l].cols; j++) {
+    #pragma omp parallel for 
+    for (size_t l = nn.l; l >0; l--) {
+      for (size_t j = 0; j < nn.acts[l].cols; j++) {
         double a = mat_at(nn.acts[l], 0, j);
         double da = mat_at(ng.acts[l], 0, j);
         mat_at(ng.biases[l-1], 0, j) +=2*da*(1-a);
-        for (int k = 0; k < nn.acts[l-1].cols; k++) {
+        for (size_t k = 0; k < nn.acts[l-1].cols; k++) {
           double pa = mat_at(nn.acts[l-1], 0, k);
           double w = mat_at(nn.weights[l-1], k, j);
           mat_at(ng.weights[l-1], k, j) += 2*da*a*(1-a)*pa;
@@ -268,29 +305,49 @@ void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
       }
     }
   }
-  for (int i = 0; i < ng.l; i++) {
-    for (int j = 0; j < ng.weights[i].rows; j++) {
-      for (int k = 0; k < ng.weights[i].cols; k++) {
+  for (size_t i = 0; i < ng.l; i++) {
+    for (size_t j = 0; j < ng.weights[i].rows; j++) {
+      for (size_t k = 0; k < ng.weights[i].cols; k++) {
         mat_at(ng.weights[i], j, k) /= n; 
       }
     }
-    for (int j = 0; j < ng.biases[i].rows; j++) {
-      for (int k = 0; k < ng.biases[i].cols; k++) {
+    for (size_t j = 0; j < ng.biases[i].rows; j++) {
+      for (size_t k = 0; k < ng.biases[i].cols; k++) {
         mat_at(ng.biases[i], j, k) /= n; 
       }
     }
   }
 }
 
+void nnStocBackprop(nNet nn, nNet ng, Mat in, Mat out, size_t current){
+  assert(in.rows == out.rows);
+  assert(nnOutput(nn).cols == out.cols);
+  assert(in.rows%nnBatch == 0);
+  
+  size_t niter = (current * nnBatch)/in.rows;
+  size_t local_current = current*nnBatch - niter*in.rows;
+
+  Mat g = combineCols(in, out);
+  if (local_current == 0 ) shuffleRows(g);
+  
+  Mat s_g = matSlice(g, nnBatch, local_current);
+  Mat s_in = {.cols = in.cols, .rows = nnBatch, .stride = s_g.stride, .s = s_g.s};
+  Mat s_out = {.cols = out.cols, .rows = nnBatch, .stride = s_g.stride, .s = s_g.s + in.cols};
+
+  nnBackprop(nn, ng, s_in, s_out);
+  free(g.s);
+}
+  
+
 void nnLearn(nNet nn, nNet ng, double r){
-  for (int i = 0; i < nn.l; i++) {
-    for (int j = 0; j < nn.weights[i].rows; j++) {
-      for (int k = 0; k < nn.weights[i].cols; k++) {
+  for (size_t i = 0; i < nn.l; i++) {
+    for (size_t j = 0; j < nn.weights[i].rows; j++) {
+      for (size_t k = 0; k < nn.weights[i].cols; k++) {
         mat_at(nn.weights[i], j, k) -= r*mat_at(ng.weights[i], j, k);
       }
     }
-    for (int j = 0; j < nn.biases[i].rows; j++) {
-      for (int k = 0; k < nn.biases[i].cols; k++) {
+    for (size_t j = 0; j < nn.biases[i].rows; j++) {
+      for (size_t k = 0; k < nn.biases[i].cols; k++) {
         mat_at(nn.biases[i], j, k) -= r*mat_at(ng.biases[i], j, k);
       }
     }
@@ -298,7 +355,7 @@ void nnLearn(nNet nn, nNet ng, double r){
 }
 
 //work in progress
-void nnSave(nNet nn, int *arch, int l, FILE *out){
+void nnSave(nNet nn, size_t *arch, size_t l, FILE *out){
   const char *magic = "nn.h.mat";
   fwrite(magic, strlen(magic), 1, out);
   
@@ -333,11 +390,11 @@ nNet nnLoad(FILE *in){
   fread(&magic, sizeof(magic), 1, in);
   assert(magic == 0x74616d2e682e6e6e);
   
-  int l;
+  size_t l;
   fread(&l, sizeof(l), 1, in);
   assert(l!=0);
 
-  int arch[l];
+  size_t arch[l];
   fread(&arch, sizeof(*arch), l, in);
   
   nNet nn = nnAlloc(arch, l);
