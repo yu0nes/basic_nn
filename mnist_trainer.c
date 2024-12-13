@@ -57,6 +57,7 @@ void read_mnist_labels(const char *filename, uint8_t **labels, int *num_labels) 
         exit(EXIT_FAILURE);
     }
 
+
     // Read magic number
     uint32_t magic_number;
     fread(&magic_number, sizeof(uint32_t), 1, file);
@@ -129,12 +130,10 @@ int main() {
   double cost;
   getT(&t0);
   int niter = 2000; 
-  double rate = 0.01f, b1 =0.7f, b2=0.8f, eps = 1e-8;
+  double rate = 0.01f, b1 =0.85f, b2=0.99f, eps = 1e-8;
   for (int i=0;i<niter;i++) {
     nnStocBackprop(nn, ng, in, out, combined, i, &cost);
-    //nnLearn(nn, ng, rate); 
-    
-    nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps);
+    nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps, i);
     if (i%10 == 0) {
       printf("Epoch %d, Cost: %f\n", i, cost);
     }

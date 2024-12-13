@@ -1,5 +1,6 @@
 #ifndef NN
 #define NN
+#include <cblas.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -43,9 +44,10 @@ void nnPrint(nNet n);
 void nnRand(nNet n, size_t *arch);
 void nnForward(nNet n);
 void nnBackprop(nNet nn, nNet ng, Mat in, Mat out);
+void nnOptimisedBackprop(nNet nn, nNet ng, Mat in, Mat out);
 void nnStocBackprop(nNet nn, nNet ng, Mat in, Mat out, Mat g, size_t current, double *cost);
 void nnLearn(nNet nn, nNet ng, double r);
-void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double r, double eps);
+void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double r, double eps, int iter);
 void nnNull(nNet nn);
 double nnCost(nNet n, Mat in, Mat out);
 void nnSave(nNet nn, size_t *arch, size_t l, FILE *out);
@@ -55,7 +57,8 @@ double sig(double a);
 void getT(double *ss);
 
 void matProd_t(Mat dest, Mat a, Mat b);
-void vecMatProd_t(Mat dest, Mat a, Mat b);
+void matSum_t(Mat dest, Mat a);
+void scaleRow(Mat m, size_t row, double alpha);
 
 #endif // !NN
 #ifdef nn_core
@@ -113,6 +116,12 @@ void matSum(Mat dest, Mat a){
     }
   }
 }
+void matSum_t(Mat dest, Mat a){
+ for (size_t i = 0; i < a.rows; i++) {
+    cblas_daxpy(a.cols, 1.0, &mat_at(a, i, 0), 1, &mat_at(dest, i, 0), 1);
+  }
+}
+
 void matProd(Mat dest, Mat a, Mat b){
   assert(a.cols == b.rows);
   assert(dest.rows == a.rows);
@@ -126,39 +135,17 @@ void matProd(Mat dest, Mat a, Mat b){
   }
 }
 
-
-void vecMatProd_t(Mat dest, Mat a, Mat b) {
-    assert(a.rows == 1);
-    assert(dest.rows == 1);
-    assert(a.rows == dest.rows);
-    assert(a.cols == b.rows);
-    assert(dest.cols == b.cols);
-
-    #pragma omp parallel for
-    for (size_t j = 0; j < b.cols; j++) {
-        __attribute__((aligned(64))) float sum = 0.0f;
-        
-        #pragma omp simd reduction(+:sum)
-        for (size_t i = 0; i < a.cols; i++) {
-            sum += mat_at(a, 0, i) * mat_at(b, i, j);
-        }
-        mat_at(dest, 0, j) = sum;
-    }
-}
 void matProd_t(Mat dest, Mat a, Mat b){ 
   assert(a.cols == b.rows);
   assert(dest.rows == a.rows);
   assert(dest.cols == b.cols);
-  #pragma omp parallel for //collapse(2)
-  for (size_t i=0;i<dest.rows;i++) {
-    for (size_t j=0;j<dest.cols;j++) {
-      double tmp = 0;
-      for (size_t k = 0; k < a.cols; k++) {
-        tmp += mat_at(a, i, k)*mat_at(b, k, j);
-      }
-      mat_at(dest, i, j) = tmp;
-    }
-  }
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+              a.rows, b.cols, a.cols, 1.0, a.s, a.stride,
+              b.s, b.stride, 0.0, dest.s, dest.stride);
+}
+
+void scaleRow(Mat m, size_t row, double alpha) {
+  cblas_dscal(m.cols, alpha, &mat_at(m, row, 0), 1);
 }
 
 void matFill(Mat m, double x){
@@ -198,15 +185,15 @@ Mat matSlice(Mat m, size_t n, size_t i){
 
 void shuffleRows(Mat m){
   assert(m.rows > 0);
+  double *temp = malloc(sizeof(double)*m.stride);
   for (size_t i = m.rows - 1; i > 0; i--) {
     size_t j = rand() % (i + 1); 
-    double *temp = malloc(sizeof(double)*m.stride);
     memmove(temp, m.s+(i*m.stride), (m.stride)*sizeof(double));
     
     memmove(m.s+(i*m.stride), m.s+(j*m.stride), (m.stride)*sizeof(double));
     memmove(m.s+(j*m.stride), temp, (m.stride)*sizeof(double));
-    free(temp);
   }
+  free(temp);
 }
 
 Mat combineCols(Mat a, Mat b){
@@ -238,7 +225,7 @@ nNet nnAlloc(size_t *layers, size_t l){
 
 void nnRand(nNet n, size_t *arch){
   for (size_t i = 0; i < n.l; i++) {
-    double xlim = 1;// sqrt(6/(arch[i]+arch[i+1]));
+    double xlim = 1;// sqrt(6.0/(arch[i]+arch[i+1]));
 
     matRand(n.weights[i], (-1)*xlim, xlim);
     matRand(n.biases[i], (-1)*xlim, xlim);
@@ -266,8 +253,8 @@ void nnNull(nNet nn){
 
 void nnForward(nNet n){
   for (size_t i = 0; i < n.l; i++) {
-    matProd(n.acts[i+1], n.acts[i], n.weights[i]);
-    matSum(n.acts[i+1], n.biases[i]);
+    matProd_t(n.acts[i+1], n.acts[i], n.weights[i]);
+    matSum_t(n.acts[i+1], n.biases[i]);
     matSig(n.acts[i+1]);
   }
 }
@@ -288,14 +275,84 @@ double nnCost(nNet n, Mat in, Mat out){
       c += d*d;
     }
   } 
-  return c/(l+out.cols);
+  return c/l;
 }
+
+void nnOptimisedBackprop(nNet nn, nNet ng, Mat in, Mat out){
+  assert(in.rows == out.rows);
+  assert(nnOutput(nn).cols == out.cols);
+  size_t n = in.rows;
+  nnNull(ng);
+  double t0, t1;
+  getT(&t0);
+
+  for (size_t i = 0; i < n; i++) {
+    matCopy(nnInput(nn), matRow(in, i));
+    nnForward(nn);
+    
+    Mat output_error = matAlloc(1, nnOutput(nn).cols);
+    matCopy(output_error, nnOutput(nn));
+    cblas_daxpy(out.cols, -1.0, out.s+i*out.stride, 1, output_error.s, 1);
+    
+    for (size_t l = nn.l; l > 0; l--) {
+      Mat act_deriv = matAlloc(1, nn.acts[l].cols);
+      for (size_t j = 0; j < nn.acts[l].cols; j++) {
+          float a = mat_at(nn.acts[l], 0, j); 
+          mat_at(act_deriv, 0, j) = a * (1 - a); 
+          mat_at(ng.biases[l-1], 0, j) += 2*mat_at(output_error, 0, j) * mat_at(act_deriv, 0, j);
+      }
+
+      Mat weight_grad = matAlloc(nn.acts[l-1].cols, nn.acts[l].cols);
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans,
+                  nn.acts[l-1].cols, output_error.cols, nn.acts[l-1].rows, 
+                  1.0, nn.acts[l-1].s, nn.acts[l-1].stride, output_error.s, output_error.stride,
+                  0.0, weight_grad.s, weight_grad.stride);
+
+      for(size_t rows=0; rows<weight_grad.rows; ++rows){
+        for(size_t cols=0; cols<weight_grad.cols; ++cols){
+          mat_at(weight_grad, rows, cols) *= mat_at(act_deriv, 0, cols);
+          mat_at(ng.weights[l-1], rows, cols) += 2*mat_at(weight_grad, rows, cols);
+        }
+      }
+      free(weight_grad.s);
+
+      if (l > 1) { 
+        Mat new_output_error = matAlloc(1, nn.acts[l-1].cols);
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
+                    output_error.rows, nn.weights[l-1].rows, output_error.cols, 
+                  1.0, output_error.s, output_error.stride, nn.weights[l-1].s, nn.weights[l-1].stride,
+                    0.0, new_output_error.s, new_output_error.stride);
+
+        
+        for(size_t j=0; j<new_output_error.cols; ++j){
+          mat_at(new_output_error, 0, j) *= mat_at(act_deriv, 0, j);
+        }
+
+        free(output_error.s);
+        output_error = new_output_error;
+      }
+      free(act_deriv.s);
+    }
+    free(output_error.s);
+  }
+
+  for (size_t i = 0; i < ng.l; i++) {
+    double alpha = 1.0 / n; 
+    cblas_dscal(ng.weights[i].rows*ng.weights[i].cols, alpha, ng.weights[i].s, 1); 
+    cblas_dscal(ng.biases[i].rows*ng.biases[i].cols, alpha, ng.biases[i].s, 1); 
+  }
+  getT(&t1);
+  //printf("optimised backprop took %f\n", t1-t0);
+}
+
 
 void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
   assert(in.rows == out.rows);
   assert(nnOutput(nn).cols == out.cols);
   size_t n = in.rows;
   nnNull(ng);
+  double t0, t1;
+  getT(&t0);
   for (size_t i = 0; i < n; i++) {
     matCopy(nnInput(nn), matRow(in, i));
     nnForward(nn);
@@ -305,12 +362,11 @@ void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
     for (size_t j = 0; j < out.cols; j++) {
       mat_at(nnOutput(ng), 0, j) = mat_at(nnOutput(nn), 0, j) - mat_at(out, i, j);
     }
-    //#pragma omp parallel for //use for big networks
     for (size_t l = nn.l; l >0; l--) {
       for (size_t j = 0; j < nn.acts[l].cols; j++) {
         double a = mat_at(nn.acts[l], 0, j);
         double da = mat_at(ng.acts[l], 0, j);
-        mat_at(ng.biases[l-1], 0, j) +=2*da*(1-a);
+        mat_at(ng.biases[l-1], 0, j) +=2*da*a*(1-a);
         for (size_t k = 0; k < nn.acts[l-1].cols; k++) {
           double pa = mat_at(nn.acts[l-1], 0, k);
           double w = mat_at(nn.weights[l-1], k, j);
@@ -321,7 +377,10 @@ void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
     }
   }
   for (size_t i = 0; i < ng.l; i++) {
-    for (size_t j = 0; j < ng.weights[i].rows; j++) {
+    double alpha = 1.0 / n; 
+    cblas_dscal(ng.weights[i].rows*ng.weights[i].cols, alpha, ng.weights[i].s, 1); 
+    cblas_dscal(ng.biases[i].rows*ng.biases[i].cols, alpha, ng.biases[i].s, 1); 
+    /*for (size_t j = 0; j < ng.weights[i].rows; j++) {
       for (size_t k = 0; k < ng.weights[i].cols; k++) {
         mat_at(ng.weights[i], j, k) /= n; 
       }
@@ -330,8 +389,10 @@ void nnBackprop(nNet nn, nNet ng, Mat in, Mat out){
       for (size_t k = 0; k < ng.biases[i].cols; k++) {
         mat_at(ng.biases[i], j, k) /= n; 
       }
-    }
+    }*/
   }
+  getT(&t1);
+  //printf("backprop took %f\n", t1-t0);
 }
 
 void nnStocBackprop(nNet nn, nNet ng, Mat in, Mat out, Mat g, size_t current, double *cost){
@@ -349,7 +410,7 @@ void nnStocBackprop(nNet nn, nNet ng, Mat in, Mat out, Mat g, size_t current, do
   Mat s_out = {.cols = out.cols, .rows = nnBatch, .stride = s_g.stride, .s = s_g.s + in.cols};
   *cost = nnCost(nn, s_in, s_out);
   
-  nnBackprop(nn, ng, s_in, s_out);
+  nnOptimisedBackprop(nn, ng, s_in, s_out);
 }
   
 
@@ -367,7 +428,7 @@ void nnLearn(nNet nn, nNet ng, double r){
     }
   }
 }
-void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double r, double eps){
+void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double r, double eps, int iter){
   for (size_t i = 0; i < nn.l; i++) {
     for (size_t j = 0; j < nn.weights[i].rows; j++) {
       for (size_t k = 0; k < nn.weights[i].cols; k++) {
@@ -375,11 +436,11 @@ void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double 
         
         mat_at(v.weights[i], j, k) = b2*mat_at(v.weights[i], j, k) + (1-b2)*g*g;
         double v1 = mat_at(v.weights[i], j, k); 
-        v1 /= 1-pow(b2, i+1);
+        v1 /= 1-pow(b2, iter+1);
 
         mat_at(m.weights[i], j, k) = b1*mat_at(m.weights[i], j, k) + (1-b1)*g;
         double m1 = mat_at(m.weights[i], j, k); 
-        m1 /= 1-pow(b1, i+1);
+        m1 /= 1-pow(b1, iter+1);
         
         mat_at(nn.weights[i], j, k) -= (r/(eps+sqrt(v1)))*m1;
       }
@@ -390,11 +451,11 @@ void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double 
         
         mat_at(v.biases[i], j, k) = b2*mat_at(v.biases[i], j, k) + (1-b2)*g*g;
         double v1 = mat_at(v.biases[i], j, k); 
-        v1 /= 1-pow(b2, i+1);
+        v1 /= 1-pow(b2, iter+1);
 
         mat_at(m.biases[i], j, k) = b1*mat_at(m.biases[i], j, k) + (1-b1)*g;
         double m1 = mat_at(m.biases[i], j, k); 
-        m1 /= 1-pow(b1, i+1);
+        m1 /= 1-pow(b1, iter+1);
         
         mat_at(nn.biases[i], j, k) -= (r/(eps+sqrt(v1)))*m1;
       }
