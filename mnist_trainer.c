@@ -129,7 +129,7 @@ int main() {
 
   double cost;
   getT(&t0);
-  int niter = 2000; 
+  int niter = 10000; 
   double rate = 0.01f, b1 =0.85f, b2=0.99f, eps = 1e-8;
   for (int i=0;i<niter;i++) {
     nnStocBackprop(nn, ng, in, out, combined, i, &cost);

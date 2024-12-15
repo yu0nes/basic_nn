@@ -1,6 +1,3 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
 #define nn_core
 #include "nn.h"
 
@@ -125,14 +122,14 @@ int main() {
     }
     nnForward(nn);
     int p = 0;
-    float c;
+    float c = 0;
     for (int k =0;k<10;k++) {
-      if (mat_at(nnOutput(nn), 0, k)>0.5f) {
+      if (mat_at(nnOutput(nn), 0, k)>c) {
         p=k;
-        c=mat_at(nnOutput(nn), 0, k) * 100;
+        c=mat_at(nnOutput(nn), 0, k);
       }
     }
-    printf("expected : %d, got : %d, confidence : %.2f\%\n", labels[n], p, c); 
+    printf("expected : %d, got : %d, confidence : %.2f\%\n", labels[n], p, c*100); 
   }
   fclose(file);
   return 0;

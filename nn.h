@@ -160,7 +160,7 @@ void matFill(Mat m, double x){
 void matCopy(Mat b, Mat a){
   assert(a.cols == b.cols);
   assert(a.rows == b.rows);
-  memmove(b.s, a.s, (b.rows*b.cols)*sizeof(double));
+  memcpy(b.s, a.s, (b.rows*b.cols)*sizeof(double));
   /*for (size_t i = 0; i < a.rows; i++) {
     for (size_t j = 0; j < a.cols; j++) {
       mat_at(b, i, j) = mat_at(a, i, j); 
@@ -252,18 +252,23 @@ void nnNull(nNet nn){
 }
 
 void nnForward(nNet n){
+  //double t0,t1;
+  //getT(&t0);
   for (size_t i = 0; i < n.l; i++) {
     matProd_t(n.acts[i+1], n.acts[i], n.weights[i]);
     matSum_t(n.acts[i+1], n.biases[i]);
     matSig(n.acts[i+1]);
   }
+  //getT(&t1);
+  //printf("nnforward took %f\n", t1-t0);
 }
 
 double nnCost(nNet n, Mat in, Mat out){
   assert(in.rows == out.rows);
   assert(out.cols == nnOutput(n).cols);
    
-  double c = 0;
+  double c = 0; //t0, t1;
+  //getT(&t0);
   size_t l = in.rows;
   for (size_t i = 0; i < l; i++) {
     Mat x = matRow(in, i);
@@ -275,6 +280,9 @@ double nnCost(nNet n, Mat in, Mat out){
       c += d*d;
     }
   } 
+  //getT(&t1);
+  //printf("cost took %f\n", t1-t0);
+
   return c/l;
 }
 
@@ -283,9 +291,8 @@ void nnOptimisedBackprop(nNet nn, nNet ng, Mat in, Mat out){
   assert(nnOutput(nn).cols == out.cols);
   size_t n = in.rows;
   nnNull(ng);
-  double t0, t1;
-  getT(&t0);
-
+//  double t0, t1;
+  //getT(&t0);
   for (size_t i = 0; i < n; i++) {
     matCopy(nnInput(nn), matRow(in, i));
     nnForward(nn);
@@ -293,7 +300,6 @@ void nnOptimisedBackprop(nNet nn, nNet ng, Mat in, Mat out){
     Mat output_error = matAlloc(1, nnOutput(nn).cols);
     matCopy(output_error, nnOutput(nn));
     cblas_daxpy(out.cols, -1.0, out.s+i*out.stride, 1, output_error.s, 1);
-    
     for (size_t l = nn.l; l > 0; l--) {
       Mat act_deriv = matAlloc(1, nn.acts[l].cols);
       for (size_t j = 0; j < nn.acts[l].cols; j++) {
@@ -333,15 +339,16 @@ void nnOptimisedBackprop(nNet nn, nNet ng, Mat in, Mat out){
       }
       free(act_deriv.s);
     }
+      
     free(output_error.s);
   }
 
+  double alpha = 1.0 / n; 
   for (size_t i = 0; i < ng.l; i++) {
-    double alpha = 1.0 / n; 
     cblas_dscal(ng.weights[i].rows*ng.weights[i].cols, alpha, ng.weights[i].s, 1); 
     cblas_dscal(ng.biases[i].rows*ng.biases[i].cols, alpha, ng.biases[i].s, 1); 
   }
-  getT(&t1);
+  //getT(&t1);
   //printf("optimised backprop took %f\n", t1-t0);
 }
 
@@ -429,6 +436,8 @@ void nnLearn(nNet nn, nNet ng, double r){
   }
 }
 void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double r, double eps, int iter){
+  double t0, t1;
+  getT(&t0);
   for (size_t i = 0; i < nn.l; i++) {
     for (size_t j = 0; j < nn.weights[i].rows; j++) {
       for (size_t k = 0; k < nn.weights[i].cols; k++) {
@@ -461,6 +470,8 @@ void nnAdamLearn(nNet nn, nNet ng, nNet v, nNet m, double b1, double b2, double 
       }
     }
   }
+  getT(&t1);
+  //printf("learning took %f\n", t1-t0);
 }
 
 
