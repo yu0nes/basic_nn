@@ -1,9 +1,13 @@
-Makefile
 lib
 include
 saved
 test.c
 mnistnn
+mnistnn.tmp
+mnist_trainer
+mnist_tester
+gui
+tests/test_nn
 
 # Prerequisites
 *.d

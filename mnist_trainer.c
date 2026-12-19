@@ -1,165 +1,85 @@
 #define nn_core
-
-
 #include "nn.h"
+#include "mnist.h"
 
-void read_mnist_images(const char *filename, uint8_t **images, int *num_images, int *rows, int *cols) {
-    FILE *file = fopen(filename, "rb");
-    if (!file) {
-        perror("Error opening file");
-        exit(EXIT_FAILURE);
-    }
+#define MODEL_PATH "mnistnn"
 
-    uint32_t magic_number;
-    fread(&magic_number, sizeof(uint32_t), 1, file);
-    magic_number = __builtin_bswap32(magic_number); 
-    if (magic_number != 0x00000803) {
-        fprintf(stderr, "Invalid magic number: %u\n", magic_number);
-        fclose(file);
-        exit(EXIT_FAILURE);
-    }
-
-    fread(num_images, sizeof(uint32_t), 1, file);
-    *num_images = __builtin_bswap32(*num_images);
-
-    fread(rows, sizeof(uint32_t), 1, file);
-    *rows = __builtin_bswap32(*rows);
-
-    fread(cols, sizeof(uint32_t), 1, file);
-    *cols = __builtin_bswap32(*cols);
-
-    int image_size = (*rows) * (*cols);
-
-    *images = (uint8_t *)malloc((*num_images) * image_size);
-    if (!*images) {
-        perror("Memory allocation failed");
-        fclose(file);
-        exit(EXIT_FAILURE);
-    }
-    fread(*images, sizeof(uint8_t), (*num_images) * image_size, file);
-    fclose(file);
-}
-
-void print_image(double *image, int rows, int cols) {
-    for (int i = 0; i < rows; i++) {
-        for (int j = 0; j < cols; j++) {
-            printf("%c", image[i * cols + j] > 0.5 ? '#' : '.'); 
-        }
-        printf("\n");
-    }
-}
-
-
-void read_mnist_labels(const char *filename, uint8_t **labels, int *num_labels) {
-    FILE *file = fopen(filename, "rb");
-    if (!file) {
-        perror("Error opening file");
-        exit(EXIT_FAILURE);
-    }
-
-
-    // Read magic number
-    uint32_t magic_number;
-    fread(&magic_number, sizeof(uint32_t), 1, file);
-    magic_number = __builtin_bswap32(magic_number); // Convert from big-endian to host-endian
-    if (magic_number != 0x00000801) {
-        fprintf(stderr, "Invalid magic number: %u\n", magic_number);
-        fclose(file);
-        exit(EXIT_FAILURE);
-    }
-
-    // Read number of labels
-    fread(num_labels, sizeof(uint32_t), 1, file);
-    *num_labels = __builtin_bswap32(*num_labels);
-
-    // Allocate memory for labels
-    *labels = (uint8_t *)malloc(*num_labels);
-    if (!*labels) {
-        perror("Memory allocation failed");
-        fclose(file);
-        exit(EXIT_FAILURE);
-    }
-
-    // Read labels
-    fread(*labels, sizeof(uint8_t), *num_labels, file);
-
-    fclose(file);
-}
-
-int main() {
-  const char *labelsfile = "./mnist/labels.idx1-ubyte";
-  uint8_t *labels = NULL;
-  int num_labels;
-  read_mnist_labels(labelsfile, &labels, &num_labels);
-  printf("Number of labels: %d\n", num_labels);
-
-
-  const char *filename = "./mnist/train-images.idx3-ubyte";
-  uint8_t *images = NULL;
-  int num_images, rows, cols;
-  read_mnist_images(filename, &images, &num_images, &rows, &cols);
-  printf("Number of images: %d\n", num_images);
-
-  double *fimages = malloc(num_images*rows*cols*sizeof(double));
-  for (int i=0;i<num_images*rows*cols; i++) {
-    fimages[i] = images[i]/255.0f;
+// Writes to a temp file first so a failed save never destroys the old model.
+static bool save_model(nNet nn, const char *path){
+  char tmp[256];
+  snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  FILE *f = fopen(tmp, "wb");
+  if (!f) {
+    perror(tmp);
+    return false;
   }
-  double *flabels = calloc(num_labels*10, sizeof(double));
-  for (int i=0;i<num_labels; i++) {
-    flabels[i*10+labels[i]] = 1.0f;
+  bool ok = nnSave(nn, f);
+  ok = (fclose(f) == 0) && ok;
+  if (ok && rename(tmp, path) != 0) {
+    perror("rename");
+    ok = false;
   }
+  if (!ok) remove(tmp);
+  return ok;
+}
 
-  FILE *file = fopen("mnistnn" ,"wb+"); 
-  double t0, t1;
+int main(void) {
+  // nn.h does many tiny per-sample BLAS calls; OpenBLAS threading only adds overhead
+  openblas_set_num_threads(1);
+  MnistSet train = {0};
+  if (!mnistLoad("./mnist/train-images.idx3-ubyte", "./mnist/labels.idx1-ubyte", &train)) {
+    return EXIT_FAILURE;
+  }
+  printf("Loaded %zu training images (%dx%d)\n", train.data.rows, train.rows, train.cols);
 
-  Mat in = {.cols = cols*rows, .rows = num_images, .stride = rows*cols, .s = fimages};
-  Mat out = {.cols = 10, .rows = num_labels, .stride = 10, .s = flabels};
-  Mat combined = combineCols(in, out); 
   srand(time(0));
-
-  size_t arch[] = {rows*cols, 64, 64, 10};
-  int l = sizeof(arch)/sizeof(arch[0]);
+  size_t arch[] = {(size_t)train.rows*train.cols, 64, 64, 10};
+  size_t l = sizeof(arch)/sizeof(arch[0]);
   nNet nn = nnAlloc(arch, l);
   nNet ng = nnAlloc(arch, l);
   nNet v = nnAlloc(arch, l);
   nNet m = nnAlloc(arch, l);
-  nnRand(nn, arch);
+  nnRand(nn);
   nnNull(v);
   nnNull(m);
 
-  double cost;
+  size_t batch = 3000;
+  int niter = 500;
+  double rate = 0.01, b1 = 0.85, b2 = 0.99, eps = 1e-8;
+  size_t per_epoch = train.data.rows / batch;
+
+  double t0, t1;
   getT(&t0);
-  int niter = 10000; 
-  double rate = 0.01f, b1 =0.85f, b2=0.99f, eps = 1e-8;
-  for (int i=0;i<niter;i++) {
-    nnStocBackprop(nn, ng, in, out, combined, i, &cost);
+  for (int i = 0; i < niter; i++) {
+    // note: shuffles train.data (and therefore the images/labels views) every epoch
+    double cost = nnStocBackprop(nn, ng, train.data, batch, i);
     nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps, i);
     if (i%10 == 0) {
-      printf("Epoch %d, Cost: %f\n", i, cost);
+      printf("iter %4d (epoch %3zu), batch cost: %f\n", i, i/per_epoch, cost);
     }
   }
   getT(&t1);
+  printf("Trained %d iters (batch %zu) in %.2fs (%.4fs/iter)\n", niter, batch, t1-t0, (t1-t0)/niter);
+  printf("Train cost: %f, train accuracy: %.2f%%\n",
+         nnCost(nn, train.images, train.labels), 100*mnistAccuracy(nn, train.images, train.labels));
 
-  printf("Epoch %d, Cost: %f, took : %fs\n", niter, nnCost(nn, in, out), t1-t0);
-
-  nnSave(nn, arch, l, file);
-  
-  for (int i = 0 ;i<10;i++) {
-    printf("number : %d\n", labels[i]);
-    print_image(fimages+(i*rows*cols), rows, cols);
-    for (int j=0;j<rows*cols;j++) {
-      mat_at(nnInput(nn), 0, j) = *(fimages+(i*rows*cols)+j);
-    }
-    nnForward(nn);
-    int p = 0;
-    for (int k =0;k<10;k++) {
-      if (mat_at(nnOutput(nn), 0, k)>0.5f) {
-        p=k;
-      }
-    }
-    printf("prediction : %d\n", p); 
+  if (save_model(nn, MODEL_PATH)) {
+    printf("Saved model to %s\n", MODEL_PATH);
+  } else {
+    fprintf(stderr, "Failed to save model to %s\n", MODEL_PATH);
   }
-  fclose(file);
-  
+
+  for (size_t i = 0; i < 10; i++) {
+    Mat img = matRow(train.images, i);
+    printf("number : %zu\n", matArgmax(matRow(train.labels, i)));
+    mnistPrintImage(img, train.rows, train.cols);
+    printf("prediction : %zu\n", mnistPredict(nn, img, NULL));
+  }
+
+  nnFree(nn);
+  nnFree(ng);
+  nnFree(v);
+  nnFree(m);
+  mnistFree(&train);
   return 0;
 }
