@@ -72,9 +72,9 @@ static bool mnistLoad(const char *images_path, const char *labels_path, MnistSet
   out->labels = (Mat){.rows = n, .cols = 10, .stride = out->data.stride, .s = out->data.s + px};
   for (size_t i = 0; i < n; i++) {
     for (size_t j = 0; j < px; j++) {
-      mat_at(out->images, i, j) = raw_img[i*px + j]/255.0;
+      mat_at(out->images, i, j) = (nn_real)(raw_img[i*px + j]/255.0);
     }
-    mat_at(out->labels, i, raw_lbl[i]) = 1.0;
+    mat_at(out->labels, i, raw_lbl[i]) = NN_REAL_C(1.0);
   }
   ok = true;
 
@@ -109,14 +109,24 @@ static size_t mnistPredict(nNet nn, Mat img, double *confidence){
   return p;
 }
 
-// Fraction of rows whose predicted class matches the one-hot label.
+// Fraction of rows whose predicted class matches the one-hot label (batched).
 static double mnistAccuracy(nNet nn, Mat images, Mat labels){
   assert(images.rows == labels.rows && images.rows > 0);
+  size_t n = images.rows;
+  size_t chunk = n < 1024 ? n : 1024;
+  Mat preds = matAlloc(chunk, labels.cols);
   size_t correct = 0;
-  for (size_t i = 0; i < images.rows; i++) {
-    if (mnistPredict(nn, matRow(images, i), NULL) == matArgmax(matRow(labels, i))) correct++;
+  for (size_t off = 0; off < n; off += chunk) {
+    size_t m = n - off < chunk ? n - off : chunk;
+    Mat in_c = matSlice(images, m, off);
+    Mat out_c = matSlice(preds, m, 0);
+    nnForwardBatch(nn, in_c, out_c);
+    for (size_t i = 0; i < m; i++) {
+      if (matArgmax(matRow(out_c, i)) == matArgmax(matRow(labels, off + i))) correct++;
+    }
   }
-  return (double)correct/images.rows;
+  matFree(preds);
+  return (double)correct/n;
 }
 
 #endif // MNIST_H

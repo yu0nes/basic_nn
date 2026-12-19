@@ -51,7 +51,7 @@ int main(void) {
   double t0, t1;
   getT(&t0);
   for (int i = 0; i < niter; i++) {
-    // note: shuffles train.data (and therefore the images/labels views) every epoch
+    // O(N) index permutation + parallel gather (does not mutate train.data)
     double cost = nnStocBackprop(nn, ng, train.data, batch, i);
     nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps, i);
     if (i%10 == 0) {
@@ -59,7 +59,9 @@ int main(void) {
     }
   }
   getT(&t1);
-  printf("Trained %d iters (batch %zu) in %.2fs (%.4fs/iter)\n", niter, batch, t1-t0, (t1-t0)/niter);
+  double elapsed = t1 - t0;
+  printf("Trained %d iters (batch %zu) in %.3fs (%.4fs/iter, %.0f samples/sec, %d threads)\n",
+         niter, batch, elapsed, elapsed/niter, (double)niter*batch/elapsed, nnGetNumThreads());
   printf("Train cost: %f, train accuracy: %.2f%%\n",
          nnCost(nn, train.images, train.labels), 100*mnistAccuracy(nn, train.images, train.labels));
 

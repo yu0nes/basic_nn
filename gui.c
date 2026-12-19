@@ -177,7 +177,7 @@ int main(void) {
     if (dirty) {
       hasDigit = preprocess(canvas, input);
       if (hasDigit) {
-        memcpy(nnInput(nn).s, input.s, GRID*GRID*sizeof(double));
+        memcpy(nnInput(nn).s, input.s, GRID*GRID*sizeof(nn_real));
         nnForward(nn);
         p = matArgmax(nnOutput(nn));
         conf = mat_at(nnOutput(nn), 0, p);
