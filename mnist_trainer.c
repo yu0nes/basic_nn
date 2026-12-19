@@ -24,8 +24,6 @@ static bool save_model(nNet nn, const char *path){
 }
 
 int main(void) {
-  // nn.h does many tiny per-sample BLAS calls; OpenBLAS threading only adds overhead
-  openblas_set_num_threads(1);
   MnistSet train = {0};
   if (!mnistLoad("./mnist/train-images.idx3-ubyte", "./mnist/labels.idx1-ubyte", &train)) {
     return EXIT_FAILURE;
@@ -36,7 +34,6 @@ int main(void) {
   size_t arch[] = {(size_t)train.rows*train.cols, 64, 64, 10};
   size_t l = sizeof(arch)/sizeof(arch[0]);
   nNet nn = nnAlloc(arch, l);
-  nNet ng = nnAlloc(arch, l);
   nNet v = nnAlloc(arch, l);
   nNet m = nnAlloc(arch, l);
   nnRand(nn);
@@ -51,9 +48,7 @@ int main(void) {
   double t0, t1;
   getT(&t0);
   for (int i = 0; i < niter; i++) {
-    // O(N) index permutation + parallel gather (does not mutate train.data)
-    double cost = nnStocBackprop(nn, ng, train.data, batch, i);
-    nnAdamLearn(nn, ng, v, m, b1, b2, rate, eps, i);
+    double cost = nnStocStepAdam(nn, v, m, train.data, batch, b1, b2, rate, eps, i);
     if (i%10 == 0) {
       printf("iter %4d (epoch %3zu), batch cost: %f\n", i, i/per_epoch, cost);
     }
@@ -79,7 +74,6 @@ int main(void) {
   }
 
   nnFree(nn);
-  nnFree(ng);
   nnFree(v);
   nnFree(m);
   mnistFree(&train);

@@ -112,8 +112,6 @@ static Color gray(double v){
 }
 
 int main(void) {
-  // nn.h does many tiny per-sample BLAS calls; OpenBLAS threading only adds overhead
-  openblas_set_num_threads(1);
   FILE *file = fopen(MODEL_PATH, "rb");
   if (!file) {
     perror(MODEL_PATH);

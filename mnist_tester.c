@@ -5,8 +5,6 @@
 #define MODEL_PATH "mnistnn"
 
 int main(void) {
-  // nn.h does many tiny per-sample BLAS calls; OpenBLAS threading only adds overhead
-  openblas_set_num_threads(1);
   MnistSet test = {0};
   if (!mnistLoad("./mnist/testdata/images.idx3-ubyte", "./mnist/testdata/labels.idx1-ubyte", &test)) {
     return EXIT_FAILURE;

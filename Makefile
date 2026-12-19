@@ -1,5 +1,5 @@
 CC      = gcc
-CFLAGS  = -march=native -mtune=native -O3 -fno-math-errno -fno-trapping-math -Wall -Wextra -pthread -g
+CFLAGS  = -march=native -mtune=native -O3 -fno-math-errno -fno-trapping-math -Wall -Wextra -pthread -D_GNU_SOURCE -g
 LIBS    = -lopenblas -lm -pthread
 RAYLIB  = ./lib/libraylib.a -lpthread -ldl
 
@@ -21,10 +21,10 @@ test-double: tests/test_nn_double
 	./tests/test_nn_double
 
 tests/test_nn: tests/test_nn.c nn.h
-	$(CC) -O0 -g -Wall -Wextra -pthread -fsanitize=address,undefined $< -o $@ $(LIBS)
+	$(CC) -O0 -g -Wall -Wextra -pthread -D_GNU_SOURCE -fsanitize=address,undefined $< -o $@ $(LIBS)
 
 tests/test_nn_double: tests/test_nn.c nn.h
-	$(CC) -DNN_DOUBLE -O0 -g -Wall -Wextra -pthread -fsanitize=address,undefined $< -o $@ $(LIBS)
+	$(CC) -DNN_DOUBLE -O0 -g -Wall -Wextra -pthread -D_GNU_SOURCE -fsanitize=address,undefined $< -o $@ $(LIBS)
 
 bench: bench/bench_nn
 	./bench/bench_nn

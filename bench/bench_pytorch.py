@@ -88,6 +88,52 @@ def main():
     bench_infer("W1 [784,64,64,10] Sig",  [784, 64, 64, 10],   "sigmoid", True,  10000, 30)
     bench_infer("W2 [784,256,256,10] ReLU", [784, 256, 256, 10], "relu",  False, 10000, 15)
 
+    print(f"\nLLM Building Blocks (FP32, {torch.get_num_threads()} threads):")
+    with torch.no_grad():
+        for name, M, K, iters in [
+            ("F.linear [2048,2048] (M=1)", 2048, 2048, 200),
+            ("F.linear [5632,2048] (M=1)", 5632, 2048, 100),
+        ]:
+            W = torch.zeros(M, K, dtype=torch.float32)
+            x = torch.zeros(1, K, dtype=torch.float32)
+            b = torch.zeros(M, dtype=torch.float32)
+            for _ in range(5):
+                _ = F.linear(x, W, b)
+            t0 = time.perf_counter()
+            for _ in range(iters):
+                _ = F.linear(x, W, b)
+            dt = (time.perf_counter() - t0) / iters
+            gbps = (M * K + K + M) * 4 / dt / 1e9
+            print(f"  {name:<34} {dt*1000:7.3f} ms/call   {gbps:6.1f} GB/s")
+
+        rx = torch.zeros(1024, 2048, dtype=torch.float32)
+        gamma = torch.ones(2048, dtype=torch.float32)
+        _ = F.rms_norm(rx, (2048,), gamma, 1e-5)
+        t0 = time.perf_counter()
+        for _ in range(50):
+            _ = F.rms_norm(rx, (2048,), gamma, 1e-5)
+        print(f"  {'F.rms_norm [1024,2048]':<34} {(time.perf_counter()-t0)/50*1000:7.3f} ms/pass")
+
+        gate = torch.zeros(1024, 5632, dtype=torch.float32)
+        up = torch.zeros(1024, 5632, dtype=torch.float32)
+        _ = F.silu(gate) * up
+        t0 = time.perf_counter()
+        for _ in range(50):
+            _ = F.silu(gate) * up
+        print(f"  {'F.silu(gate)*up [1024,5632]':<34} {(time.perf_counter()-t0)/50*1000:7.3f} ms/pass")
+
+    logits = torch.zeros(64, 32000, dtype=torch.float32, requires_grad=True)
+    tgt = torch.arange(64, dtype=torch.long)
+    loss = F.cross_entropy(logits, tgt)
+    loss.backward()
+    logits.grad = None
+    t0 = time.perf_counter()
+    for _ in range(30):
+        logits.grad = None
+        loss = F.cross_entropy(logits, tgt)
+        loss.backward()
+    print(f"  {'F.cross_entropy [64,32000] f+b':<34} {(time.perf_counter()-t0)/30*1000:7.3f} ms/pass")
+
 
 if __name__ == "__main__":
     main()
